@@ -1,0 +1,114 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "go-api.name" . }}
+  labels:
+    {{- include "go-api.labels" . | nindent 4 }}
+    app.kubernetes.io/role: api
+    app.kubernetes.io/lang: golang
+    app.kubernetes.io/tier: backend
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "go-api.selectorLabels" . | nindent 6 }}
+  strategy:
+    {{- toYaml .Values.deployStrategy | nindent 4 }}
+  template:
+    metadata:
+      annotations:
+        # força rollout quando os secrets (envFrom) mudam
+        {{- if .Values.app.secrets }}
+        checksum/secrets: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum | trunc 16 }}
+        {{- end }}
+        {{- if eq .Values.service.create true }}
+        proxy.istio.io/config: '{ "holdApplicationUntilProxyStarts": true }'
+        {{- else }}
+        sidecar.istio.io/inject: "false"
+        {{- end }}
+      labels:
+        {{- include "go-api.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "go-api.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ include "go-api.name" . }}
+          image: {{ include "go-api.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.containerPorts }}
+          ports:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.app.envs }}
+          env:
+            {{- range $key, $val := .Values.app.envs }}
+            - name: {{ upper $key }}
+              value: {{ required (printf ".Values.app.envs.%s é obrigatório" $key) $val | quote }}
+            {{- end }}
+          {{- end }}
+          {{- if .Values.app.secrets }}
+          envFrom:
+            - secretRef:
+                name: {{ include "go-api.name" . }}-secrets
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.nats.secure }}
+            - name: nats-files
+              mountPath: /app/creds.global
+              subPath: creds.global
+            - name: nats-files
+              mountPath: /app/pubsub.json
+              subPath: pubsub.json
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.nats.secure }}
+        - name: nats-files
+          secret:
+            secretName: {{ include "go-api.name" . }}-nats-files
+        {{- end }}

@@ -1,0 +1,21 @@
+# Reduz o build context (build mais rápido, menos risco de vazar segredo/arquivo)
+.git
+.github
+.gitignore
+*.md
+helm/
+scripts/
+.vscode/
+.idea/
+.DS_Store
+# nunca envie secrets/decriptados pro build context
+**/secrets.yaml
+**/secrets.example.yaml
+**/*.dec.yaml
+.env
+.env.*
+# artefatos de build/test locais
+build/
+dist/
+*.test
+coverage.out

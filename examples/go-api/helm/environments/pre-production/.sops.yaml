@@ -1,0 +1,4 @@
+# SOPS — PRE-PRODUCTION. KMS GCP de develop (mesma org de não-prod).
+creation_rules:
+  - path_regex: secrets\.yaml$
+    gcp_kms: projects/myproject-dev/locations/us-central1/keyRings/sops/cryptoKeys/sops

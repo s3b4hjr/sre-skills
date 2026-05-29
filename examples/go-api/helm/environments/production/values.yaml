@@ -1,0 +1,43 @@
+# PRODUCTION — HA, gate humano
+replicaCount: 3
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+pdb:
+  enabled: true
+  minAvailable: "50%"
+resources:
+  requests: { cpu: 300m, memory: 300Mi }
+  limits:   { memory: 600Mi }
+app:
+  envs:
+    app_env: "prod"
+    docs_key: "123"
+    server_port: ":5055"
+    cache_url: "172.16.0.6:11211"
+    cache_expiration: "1h"
+    cache_timeout: "10s"
+    nats_url: "nats://nats.example.internal:14222"
+    auth_addr: "api-name"
+    auth_port: "50051"
+    auth_timeout: "5s"
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: go-api-prod@myproject-prod.iam.gserviceaccount.com
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: istio-system }
+      ports:
+        - { protocol: TCP, port: 5055 }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: data }
+      ports:
+        - { protocol: TCP, port: 3306 }   # MySQL
+        - { protocol: TCP, port: 27017 }  # Mongo

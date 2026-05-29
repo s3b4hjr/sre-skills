@@ -1,0 +1,19 @@
+# Secrets decriptados / temporários — NUNCA commitar em claro
+secrets.dec.yaml
+*.decrypted.yaml
+*.dec.yaml
+# secrets.yaml é commitado CIFRADO (SOPS). Se preferir não versionar, descomente:
+# environments/*/secrets.yaml
+
+# Chaves locais
+*.agekey
+key.txt
+
+# Artefatos do helm
+charts/*/charts/
+charts/*/Chart.lock
+*.tgz
+
+# Workspace local
+values-local.yaml
+.DS_Store

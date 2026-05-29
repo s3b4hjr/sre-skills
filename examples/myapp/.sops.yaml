@@ -1,0 +1,17 @@
+# Regras de criptografia do SOPS. Aplicadas por path ao rodar `sops -e`.
+# Preferir KMS cloud: o CI decripta via a MESMA identidade OIDC (sem chave estática).
+# encrypted_regex garante que só os VALORES sejam cifrados (chaves ficam legíveis no diff).
+creation_rules:
+  # ---- non-prod (dev/hml) ----
+  - path_regex: environments/(dev|hml)/secrets\.yaml$
+    encrypted_regex: ^(secrets|data|stringData)$
+    # AWS KMS (troque pelo seu ARN):
+    kms: arn:aws:kms:us-east-1:123456789012:alias/sops-nonprod
+    # GCP KMS:  gcp_kms: projects/PROJ/locations/global/keyRings/sops/cryptoKeys/nonprod
+    # Azure KV: azure_keyvault: https://VAULT.vault.azure.net/keys/sops/VERSION
+    # age (sem cloud): age: age1exampleRECIPIENTpublickey...
+
+  # ---- prod (key separada por blast-radius) ----
+  - path_regex: environments/prod/secrets\.yaml$
+    encrypted_regex: ^(secrets|data|stringData)$
+    kms: arn:aws:kms:us-east-1:123456789012:alias/sops-prod

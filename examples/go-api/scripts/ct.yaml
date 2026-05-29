@@ -1,0 +1,7 @@
+# config do chart-testing (ct) — padrão multi-ambiente
+chart-dirs:
+  - examples/go-api
+charts:
+  - examples/go-api/helm
+validate-maintainers: true
+# helm-extra-args: --timeout 5m0s

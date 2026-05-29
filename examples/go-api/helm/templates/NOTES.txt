@@ -1,0 +1,21 @@
+go-api {{ default .Chart.AppVersion .Values.image.tag }} instalado como "{{ .Release.Name }}" em "{{ .Release.Namespace }}".
+
+Imagem:
+  {{ include "go-api.image" . }}
+
+Rollout:
+  kubectl rollout status deploy/{{ include "go-api.name" . }} -n {{ .Release.Namespace }}
+
+Health (Echo: /health = ping, /health/check = dependências):
+  kubectl port-forward svc/{{ include "go-api.name" . }} 8080:{{ .Values.service.port }} -n {{ .Release.Namespace }}
+  curl localhost:8080/health/check
+
+{{- if .Values.autoscaling.enabled }}
+HPA ativo: {{ .Values.autoscaling.minReplicas }}–{{ .Values.autoscaling.maxReplicas }} pods.
+{{- else }}
+Réplicas fixas: {{ .Values.replicaCount }}.
+{{- end }}
+
+Histórico / rollback:
+  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}
+  helm rollback {{ .Release.Name }} <rev> -n {{ .Release.Namespace }}

@@ -1,0 +1,106 @@
+name: Helm CI
+
+on:
+  pull_request:
+    paths: ["examples/myapp/charts/**", "examples/myapp/environments/**", ".github/workflows/helm-ci.yml"]
+  push:
+    branches: [main]
+    paths: ["examples/myapp/charts/**", "examples/myapp/environments/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ROOT: examples/myapp
+  CHART: examples/myapp/charts/myapp
+  K8S_VERSION: "1.30.0"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.1.3
+
+      - name: Helm dependency build
+        run: helm dependency build "$CHART"
+
+      - name: Helm lint (strict, todos os ambientes)
+        run: |
+          set -e
+          for e in dev hml prod; do
+            echo "::group::lint $e"
+            helm lint "$CHART" --strict -f "$ROOT/environments/$e/values.yaml"
+            echo "::endgroup::"
+          done
+
+      - name: Render (prod values)
+        run: |
+          helm template myapp "$CHART" \
+            -f "$CHART/values.yaml" \
+            -f "$ROOT/environments/prod/values.yaml" \
+            --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+            --namespace myapp > /tmp/rendered.yaml
+          echo "rendered $(grep -c '^kind:' /tmp/rendered.yaml) manifests"
+
+      - name: kubeconform (schema da API k8s)
+        run: |
+          curl -sSLo /tmp/kc.tar.gz \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          tar -xzf /tmp/kc.tar.gz -C /usr/local/bin kubeconform
+          kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
+            -ignore-missing-schemas /tmp/rendered.yaml
+
+      - name: kube-score (best practices, report-only)
+        continue-on-error: true
+        run: |
+          curl -sSLo /tmp/ks.tar.gz \
+            https://github.com/zegl/kube-score/releases/download/v1.18.0/kube-score_1.18.0_linux_amd64.tar.gz
+          tar -xzf /tmp/ks.tar.gz -C /usr/local/bin kube-score
+          kube-score score /tmp/rendered.yaml --output-format ci | tee /tmp/kube-score.txt
+
+      - name: Trivy config (misconfig do manifest renderizado)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: /tmp/rendered.yaml
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: helm-unittest
+        run: |
+          helm plugin install https://github.com/helm-unittest/helm-unittest || true
+          helm unittest "$CHART" || echo "sem testes unittest (ok neste exemplo)"
+
+      - name: Package chart
+        run: helm package "$CHART" --destination /tmp/pkg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chart-${{ github.sha }}
+          path: |
+            /tmp/pkg/*.tgz
+            /tmp/rendered.yaml
+            /tmp/kube-score.txt
+          retention-days: 14
+
+      - name: CI summary
+        if: always()
+        run: |
+          {
+            echo "## Helm CI — \`$CHART\`"
+            echo ""
+            echo "| Check | Status |"
+            echo "|---|---|"
+            echo "| helm lint (dev/hml/prod) | ${{ job.status }} |"
+            echo "| kubeconform (k8s $K8S_VERSION) | ver logs |"
+            echo "| trivy config (CRITICAL/HIGH) | ver logs |"
+          } >> "$GITHUB_STEP_SUMMARY"

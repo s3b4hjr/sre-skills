@@ -1,0 +1,17 @@
+apiVersion: v2
+name: myapp
+description: API de exemplo — chart de referência da skill helm-best-practices
+type: application
+# SemVer do chart: sobe a cada mudança no chart
+version: 0.1.0
+# Versão do app empacotado (string)
+appVersion: "1.4.2"
+maintainers:
+  - name: SRE Team
+    email: sre@example.com
+sources:
+  - https://github.com/s3b4h/skills
+keywords:
+  - example
+  - reference
+# dependencies: []   # subcharts pinados por versão + Chart.lock commitado

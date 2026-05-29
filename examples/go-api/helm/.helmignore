@@ -1,0 +1,16 @@
+# Patterns ignorados ao empacotar
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+.idea/
+.vscode/
+*.tmproj
+# nunca empacote secrets decriptados
+*.dec.yaml
+*.decrypted.yaml
+secrets-decrypted.yaml

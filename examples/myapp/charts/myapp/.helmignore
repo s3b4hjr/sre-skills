@@ -1,0 +1,12 @@
+# Padrões ignorados ao empacotar o chart (helm package)
+*.md
+ci/
+tests/
+.git/
+.gitignore
+.vscode/
+*.tmproj
+.DS_Store
+# nunca empacote secrets decriptados
+*.dec.yaml
+*.decrypted.yaml

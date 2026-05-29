@@ -1,0 +1,4 @@
+# SOPS — DEV. KMS GCP do projeto de develop. CI decripta via WIF (a SA tem decrypt na key).
+creation_rules:
+  - path_regex: secrets\.yaml$
+    gcp_kms: projects/myproject-dev/locations/us-central1/keyRings/sops/cryptoKeys/sops

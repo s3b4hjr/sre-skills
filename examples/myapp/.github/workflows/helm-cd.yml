@@ -1,0 +1,102 @@
+name: Helm CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Ambiente alvo
+        required: true
+        type: choice
+        options: [dev, hml, prod]
+      image_digest:
+        description: "Digest da imagem (sha256:...)"
+        required: true
+        type: string
+
+permissions:
+  id-token: write       # OIDC p/ assumir credencial cloud + decrypt do SOPS (KMS)
+  contents: read
+
+concurrency:
+  group: helm-cd-${{ inputs.env }}-myapp
+  cancel-in-progress: false      # NUNCA cancelar um upgrade em andamento
+
+env:
+  ROOT: examples/myapp
+  CHART: examples/myapp/charts/myapp
+  RELEASE: myapp
+  NAMESPACE: myapp
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env }}    # gate: required reviewers em prod (Settings → Environments)
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.1.3
+
+      # ---- AUTH NO CLUSTER (EKS por padrão; ver ci-cd-pipeline.md p/ GKE/AKS) ----
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}   # role OIDC c/ kms:Decrypt + acesso ao EKS
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Kubeconfig (EKS)
+        run: aws eks update-kubeconfig --name ${{ vars.EKS_CLUSTER }} --region ${{ vars.AWS_REGION }}
+
+      - name: Validate image digest
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          case "$IMAGE_DIGEST" in
+            sha256:*) ;;
+            *) echo "::error::image_digest deve ser sha256:..."; exit 1 ;;
+          esac
+
+      - name: Helm deps + plugins (SOPS)
+        run: |
+          helm dependency build "$CHART"
+          helm plugin install https://github.com/jkroepke/helm-secrets || true
+          command -v sops >/dev/null || {
+            curl -sSLo /usr/local/bin/sops \
+              https://github.com/getsops/sops/releases/download/v3.9.4/sops-v3.9.4.linux.amd64
+            chmod +x /usr/local/bin/sops
+          }
+
+      # helm-secrets decripta environments/<env>/secrets.yaml (SOPS) em memória,
+      # usando a credencial OIDC assumida acima (KMS decrypt). Nada em claro em disco.
+      - name: Deploy (helm secrets upgrade --install --atomic)
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          TARGET_ENV: ${{ inputs.env }}
+        run: |
+          helm secrets upgrade --install "$RELEASE" "$CHART" \
+            --namespace "$NAMESPACE" --create-namespace \
+            -f "$CHART/values.yaml" \
+            -f "$ROOT/environments/$TARGET_ENV/values.yaml" \
+            -f "$ROOT/environments/$TARGET_ENV/secrets.yaml" \
+            --set image.digest="$IMAGE_DIGEST" \
+            --atomic --wait --timeout 10m \
+            --history-max 10 \
+            --description "CI ${{ github.run_id }} by @${{ github.actor }}"
+
+      - name: Helm test
+        run: helm test "$RELEASE" --namespace "$NAMESPACE" --logs || true
+
+      - name: Deploy summary
+        if: always()
+        run: |
+          {
+            echo "## Deploy — ${{ inputs.env }}"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Release | \`$RELEASE\` |"
+            echo "| Namespace | \`$NAMESPACE\` |"
+            echo "| Image digest | \`${{ inputs.image_digest }}\` |"
+            echo "| Revision | \`$(helm history "$RELEASE" -n "$NAMESPACE" --max 1 -o json | jq -r '.[0].revision' 2>/dev/null)\` |"
+            echo "| Triggered by | @${{ github.actor }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

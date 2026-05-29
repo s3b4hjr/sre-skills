@@ -1,0 +1,4 @@
+# SOPS — PRODUCTION. KMS GCP do projeto de prod (key separada por blast-radius).
+creation_rules:
+  - path_regex: secrets\.yaml$
+    gcp_kms: projects/myproject-prod/locations/us-central1/keyRings/sops/cryptoKeys/sops

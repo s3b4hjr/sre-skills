@@ -1,0 +1,173 @@
+# Defaults do go-api. Estrutura app.envs / app.secrets, porém ENDURECIDO conforme a skill
+# ENDURECIDO conforme a skill helm-best-practices. Comentários "# --" -> helm-docs.
+# Ambientes sobrescrevem em environments/<env>/values.yaml; CI injeta image.tag/repository.
+
+image:
+  # -- Repositório (CI sobrescreve via --set). gcr.io/<projeto>/<app>
+  repository: gcr.io/PROJECT_ID/go-api
+  # -- Política de pull. Com tag imutável (<branch>-<sha> ou semver), IfNotPresent.
+  pullPolicy: IfNotPresent
+  # -- Tag da imagem. CI injeta (--set image.tag=...). NUNCA "latest" em ambiente compartilhado.
+  tag: ""
+
+app:
+  # -- Variáveis NÃO sensíveis (viram env UPPER_CASE). Definidas por environments/<env>/values.yaml.
+  # Esperadas: app_env, docs_key, server_port, cache_url, cache_expiration, cache_timeout,
+  #            nats_url, auth_addr, auth_port, auth_timeout
+  envs: {}
+  # -- Secrets (SOPS): vêm de environments/<env>/secrets.yaml DECRIPTADO. NUNCA valores aqui.
+  # Esperadas: database_writer_url, database_reader_url,
+  #            database_writer_no_sql_url, database_reader_no_sql_url
+  secrets: {}
+
+nats:
+  # -- habilita apenas quando usar NATS SECURE (monta creds.global/pubsub.json)
+  secure: false
+  files: {}
+
+service:
+  # -- Cria o Service
+  create: true
+  # -- Porta do Service
+  port: 8080
+  # -- Tipo [ClusterIP, NodePort, LoadBalancer]
+  type: ClusterIP
+  # -- LoadBalancer interno (GKE). Expor à internet tem custo.
+  internalLoadBalancer: false
+
+# -- Porta do container (o app Go escuta em 5055 -> server.port ":5055")
+containerPorts:
+  - name: http
+    containerPort: 5055
+    protocol: TCP
+
+# -- VirtualService (Istio). Habilite p/ expor via mesh.
+virtualservice:
+  create: false
+  # host: "*"
+  # gateway: "default-gateway"
+  # prefix: "/app"
+
+# -- ServiceEntry (Istio) p/ serviços externos (NATS, MySQL, Mongo, memcached)
+serviceentry: []
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+deployStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 25%
+    maxUnavailable: 0      # serviço crítico: não derruba pod antes do novo subir
+
+serviceAccount:
+  # -- Cria ServiceAccount dedicada
+  create: true
+  # -- Annotations (GKE Workload Identity: iam.gke.io/gcp-service-account)
+  annotations: {}
+  # -- Monta token da SA (true só se o app fala com a API do k8s)
+  automountServiceAccountToken: false
+
+# -- securityContext do POD (restricted). uid 65532 = usuário "nonroot" do distroless (ver Dockerfile)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- securityContext do CONTAINER (restricted). Nota: imagem precisa rodar como não-root.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: ["ALL"]
+
+# -- requests/limits (request de memória == limit -> QoS previsível)
+resources:
+  requests:
+    cpu: 200m
+    memory: 200Mi
+  limits:
+    memory: 500Mi
+
+# -- Réplicas fixas (ignorado quando autoscaling.enabled=true)
+replicaCount: 1
+
+autoscaling:
+  # -- Habilita HPA
+  enabled: true
+  # -- Mínimo de réplicas
+  minReplicas: 2
+  # -- Máximo de réplicas
+  maxReplicas: 5
+  # -- Alvo de CPU (%)
+  targetCPUUtilizationPercentage: 80
+  # -- Alvo de memória (%) (opcional)
+  targetMemoryUtilizationPercentage: 80
+
+# -- livenessProbe: ping barato (/health). Reinicia se travar.
+livenessProbe:
+  httpGet: { path: /health, port: http }
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  failureThreshold: 3
+# -- readinessProbe: checa dependências (/health/check). Gate do endpoint no Service.
+readinessProbe:
+  httpGet: { path: /health/check, port: http }
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 3
+# -- startupProbe: protege a liveness durante boot lento
+startupProbe:
+  httpGet: { path: /health, port: http }
+  periodSeconds: 5
+  failureThreshold: 30
+
+# -- Tempo de drain antes do SIGKILL
+terminationGracePeriodSeconds: 30
+# -- preStop: drena conexões (ajuda com Istio sidecar)
+lifecycle:
+  preStop:
+    exec:
+      command: ["/bin/sh", "-c", "sleep 5"]
+
+pdb:
+  # -- Habilita PodDisruptionBudget (sobrevive a drain de nó)
+  enabled: true
+  # -- Pods mínimos disponíveis (número ou "50%")
+  minAvailable: 1
+
+networkPolicy:
+  # -- NetworkPolicy default-deny + allow explícito
+  enabled: true
+  ingress: []
+  egress: []
+
+# -- nodeSelector
+nodeSelector: {}
+# -- tolerations
+tolerations: []
+# -- affinity: prefere nós spot (GKE) + anti-affinity por host
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: cloud.google.com/gke-spot
+              operator: In
+              values: ["true"]
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: ["go-api"]

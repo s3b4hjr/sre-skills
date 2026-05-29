@@ -1,0 +1,21 @@
+# Values mínimos para o chart-testing (ct) instalar o chart em cluster kind.
+# Imagem pública pequena só pra o pod subir e o helm test passar.
+image:
+  repository: nginxinc/nginx-unprivileged
+  tag: "1.27-alpine"
+replicaCount: 1
+pdb:
+  enabled: false
+autoscaling:
+  enabled: false
+networkPolicy:
+  enabled: false
+# readiness/liveness apontam pro nginx-unprivileged (porta 8080)
+readinessProbe:
+  httpGet: { path: /, port: http }
+livenessProbe:
+  httpGet: { path: /, port: http }
+startupProbe:
+  httpGet: { path: /, port: http }
+  failureThreshold: 30
+  periodSeconds: 2

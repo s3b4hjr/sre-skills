@@ -1,0 +1,112 @@
+name: Pipeline (reusable / central)
+
+# Modelo CENTRAL: consome os workflows reutilizáveis do repo s3b4hjr/ci-workflows.
+# Fluxo:
+#   PR(develop) -> pr-check-go  |  push(develop) -> release-branch-automation (cria tag RC)
+#   tag RC      -> build-go -> deploy-helm (development/HML)
+#   approval    -> retag-image (RC->prod, sem rebuild) -> deploy-helm (production)
+#
+# IMPORTANTE: os workflows reutilizáveis assumem o chart em ./helm na RAIZ do repo de app
+# e leem helm/Chart.yaml. Neste repo de exemplos o chart está em examples/go-api/helm
+# só para organização — num repo de app real o chart fica em ./helm.
+# Pin recomendado: troque @main por uma tag/SHA de s3b4hjr/ci-workflows em prod-critical.
+
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+    tags: ["v*"]
+
+jobs:
+  # --- PR aberto contra develop: lint + SAST + scan + comentário no PR ---
+  pr-check:
+    if: github.event_name == 'pull_request'
+    uses: s3b4hjr/ci-workflows/.github/workflows/pr-check-go.yaml@main
+    with:
+      project-id: PROJECT_ID
+    secrets:
+      GIT_COMMENT_TOKEN: ${{ secrets.GIT_COMMENT_TOKEN }}
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+      ORG_SSH_KEY: ${{ secrets.ORG_SSH_KEY }}
+
+  # --- Merge em develop: SemVer automático, cria tag RC e branch release/* ---
+  release:
+    if: github.event_name == 'push' && github.ref_name == 'develop' && github.actor != 'github-actions[bot]'
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+      id-token: write
+    uses: s3b4hjr/ci-workflows/.github/workflows/release-branch-automation.yml@main
+    with:
+      default_bump: patch
+      base_branch: develop
+      target_pr_base: main
+      backmerge_branch: develop
+      gcp_project_id: PROJECT_ID
+      image_name: go-api
+      image_wait_timeout: 20
+    secrets:
+      GIT_COMMENT_TOKEN: ${{ secrets.GIT_COMMENT_TOKEN }}
+
+  # --- Tag RC (vX.Y.Z-rc.N): compila e publica a imagem ---
+  build:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
+    uses: s3b4hjr/ci-workflows/.github/workflows/build-go.yml@main
+    with:
+      image-tag: ${{ github.ref_name }}
+      gcp-project-id: PROJECT_ID
+      extra-tags: hml
+    secrets:
+      GIT_COMMENT_TOKEN: ${{ secrets.GIT_COMMENT_TOKEN }}
+      ORG_SSH_KEY: ${{ secrets.ORG_SSH_KEY }}
+
+  # --- Scan da imagem RC antes de subir em HML ---
+  scan:
+    needs: [build]
+    uses: s3b4hjr/ci-workflows/.github/workflows/docker-image-security-scan.yaml@main
+    with:
+      image-ref: ${{ needs.build.outputs.full-image }}
+      gcp-project-id: PROJECT_ID
+      scan-severity: CRITICAL,HIGH
+    secrets:
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+
+  # --- Deploy em pre-production (HML) ---
+  deploy-hml:
+    needs: [build, scan]
+    uses: s3b4hjr/ci-workflows/.github/workflows/deploy-helm.yml@main
+    with:
+      image-tag: ${{ needs.build.outputs.image-tag }}
+      environment: pre-production
+      cluster-name: dev-cluster
+      cluster-location: us-central1-a
+      cluster-location-flag: --zone
+      gcp-project: myproject-dev
+      namespace: apps
+      helm-values: environments/pre-production/values.yaml
+
+  # --- Tag de produção (vX.Y.Z, sem -rc): promove a imagem RC -> prod sem rebuild ---
+  retag-prod:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')
+    uses: s3b4hjr/ci-workflows/.github/workflows/retag-image.yml@main
+    with:
+      source-image: gcr.io/PROJECT_ID/go-api:${{ github.ref_name }}-rc.LATEST
+      target-tag: ${{ github.ref_name }}
+
+  # --- Deploy em production (gate humano via Environment 'production') ---
+  deploy-prod:
+    needs: [retag-prod]
+    uses: s3b4hjr/ci-workflows/.github/workflows/deploy-helm.yml@main
+    with:
+      image-tag: ${{ needs.retag-prod.outputs.image-tag }}
+      environment: production
+      cluster-name: prod-cluster
+      cluster-location: us-central1-a
+      cluster-location-flag: --zone
+      gcp-project: myproject-prod
+      namespace: apps
+      helm-values: environments/production/values.yaml

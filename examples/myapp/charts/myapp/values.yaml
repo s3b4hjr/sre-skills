@@ -1,0 +1,149 @@
+# Default values for myapp.
+# Valores seguros por padrão; cada ambiente sobrescreve via environments/<env>/values.yaml.
+# Comentários "# --" são lidos pelo helm-docs para gerar o README.md.
+
+# -- Número de réplicas (prod >= 2). Ignorado quando autoscaling.enabled=true.
+replicaCount: 2
+
+image:
+  # -- Repositório da imagem (obrigatório)
+  repository: ""
+  # -- Pin por digest (preferível). Vence a tag quando setado. Ex.: sha256:abc...
+  digest: ""
+  # -- Tag SemVer (fallback p/ .Chart.AppVersion quando digest vazio). Nunca :latest
+  tag: ""
+  # -- Política de pull
+  pullPolicy: IfNotPresent
+
+# -- Secrets para registries privados (lista de {name})
+imagePullSecrets: []
+# -- Override do nome base do chart
+nameOverride: ""
+# -- Override do fullname (nome dos recursos)
+fullnameOverride: ""
+
+serviceAccount:
+  # -- Cria uma ServiceAccount dedicada
+  create: true
+  # -- Annotations p/ identidade cloud (IRSA / GKE WI / Azure WI)
+  annotations: {}
+  # -- Monta o token da SA (true só se o app fala com a API do k8s)
+  automountServiceAccountToken: false
+
+# -- Annotations extras nos pods
+podAnnotations: {}
+# -- Labels extras nos pods
+podLabels: {}
+
+# -- securityContext do POD (Pod Security Standard: restricted)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- securityContext do CONTAINER (restricted)
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  # -- Tipo do Service (prefira ClusterIP)
+  type: ClusterIP
+  # -- Porta do Service
+  port: 80
+  # -- Porta alvo no container (nome da porta)
+  targetPort: http
+
+# -- requests/limits obrigatórios. memory request==limit => QoS Guaranteed.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 256Mi
+
+# -- livenessProbe (reinicia se travar)
+livenessProbe:
+  httpGet: { path: /healthz, port: http }
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  failureThreshold: 3
+# -- readinessProbe (gate do endpoint no Service)
+readinessProbe:
+  httpGet: { path: /readyz, port: http }
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 3
+# -- startupProbe (protege a liveness durante boot lento)
+startupProbe:
+  httpGet: { path: /healthz, port: http }
+  periodSeconds: 5
+  failureThreshold: 30
+
+# -- Tempo de drain antes do SIGKILL
+terminationGracePeriodSeconds: 30
+# -- Hook de shutdown (drena conexões)
+lifecycle:
+  preStop:
+    exec:
+      command: ["/bin/sh", "-c", "sleep 5"]
+
+autoscaling:
+  # -- Habilita HPA (assume replicas)
+  enabled: false
+  # -- Mínimo de réplicas
+  minReplicas: 2
+  # -- Máximo de réplicas
+  maxReplicas: 10
+  # -- Alvo de utilização de CPU (%)
+  targetCPUUtilizationPercentage: 70
+
+pdb:
+  # -- Habilita PodDisruptionBudget
+  enabled: true
+  # -- Pods mínimos disponíveis durante disruption (número ou "50%")
+  minAvailable: 1
+
+# -- Espalha pods entre nós/zonas
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector: {}
+
+networkPolicy:
+  # -- Habilita NetworkPolicy default-deny + allow explícito
+  enabled: true
+  # -- Regras de ingress (vazio => deny all)
+  ingress: []
+  # -- Regras de egress extras (DNS já liberado pelo template)
+  egress: []
+
+# -- Secrets (PADRÃO: SOPS via helm-secrets). Populado em runtime pelo
+# secrets.<env>.yaml DECRIPTADO. NUNCA coloque valores reais aqui em claro.
+secrets: {}
+
+externalSecrets:
+  # -- Alternativa ao SOPS: External Secrets Operator
+  enabled: false
+  secretStoreRef:
+    name: cluster-secret-store
+    kind: ClusterSecretStore
+  data: []
+
+# -- Variáveis de ambiente não-sensíveis ([{name,value}]). Sensíveis via secretKeyRef.
+env: []
+# -- Config não-sensível -> ConfigMap (ex.: { LOG_LEVEL: info })
+config: {}
+# -- nodeSelector
+nodeSelector: {}
+# -- tolerations
+tolerations: []
+# -- affinity
+affinity: {}

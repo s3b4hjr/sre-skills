@@ -1,0 +1,25 @@
+myapp {{ .Chart.AppVersion }} instalado como release "{{ .Release.Name }}" no namespace "{{ .Release.Namespace }}".
+
+Imagem em uso:
+  {{ include "myapp.image" . }}
+
+Verifique o rollout:
+  kubectl rollout status deploy/{{ include "myapp.fullname" . }} -n {{ .Release.Namespace }}
+
+Acesse localmente:
+  kubectl port-forward svc/{{ include "myapp.fullname" . }} 8080:{{ .Values.service.port }} -n {{ .Release.Namespace }}
+  curl http://localhost:8080/readyz
+
+{{- if not .Values.autoscaling.enabled }}
+Réplicas fixas: {{ .Values.replicaCount }} (autoscaling desligado).
+{{- else }}
+HPA ativo: {{ .Values.autoscaling.minReplicas }}–{{ .Values.autoscaling.maxReplicas }} pods @ {{ .Values.autoscaling.targetCPUUtilizationPercentage }}% CPU.
+{{- end }}
+
+{{- if .Values.secrets }}
+Secrets (SOPS/helm-secrets) aplicados como Secret/{{ include "myapp.fullname" . }}.
+{{- end }}
+
+Histórico / rollback:
+  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}
+  helm rollback {{ .Release.Name }} <revisão> -n {{ .Release.Namespace }}

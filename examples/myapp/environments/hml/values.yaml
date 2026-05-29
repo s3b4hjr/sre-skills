@@ -1,0 +1,28 @@
+# Ambiente HML — homologação (perto de prod, escala menor)
+replicaCount: 2
+image:
+  repository: registry.example.com/myapp
+  digest: ""   # CI injeta o digest do build aprovado em dev
+resources:
+  requests: { cpu: 150m, memory: 256Mi }
+  limits:   { memory: 256Mi }
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+pdb:
+  enabled: true
+  minAvailable: 1
+config:
+  LOG_LEVEL: info
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/myapp-hml   # IRSA
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - { protocol: TCP, port: 8080 }

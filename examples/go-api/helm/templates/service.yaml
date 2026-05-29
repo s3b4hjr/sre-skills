@@ -1,0 +1,22 @@
+{{- if .Values.service.create }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "go-api.name" . }}
+  {{- if and (eq .Values.service.internalLoadBalancer true) (eq .Values.service.type "LoadBalancer") }}
+  annotations:
+    networking.gke.io/load-balancer-type: "Internal"
+    networking.gke.io/internal-load-balancer-allow-global-access: "true"
+  {{- end }}
+  labels:
+    {{- include "go-api.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: http        # aponta p/ a porta nomeada do container (5055) — corrige o gap do template original
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "go-api.selectorLabels" . | nindent 4 }}
+{{- end }}

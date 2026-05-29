@@ -1,0 +1,23 @@
+# Ambiente DEV — aplicado por último (vence o values.yaml do chart)
+replicaCount: 1
+image:
+  repository: registry.example.com/myapp
+  # dev pode usar tag; prod usa digest. Nunca :latest.
+  tag: "1.4.2"
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits:   { memory: 128Mi }
+autoscaling:
+  enabled: false
+pdb:
+  enabled: false
+config:
+  LOG_LEVEL: debug
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - { protocol: TCP, port: 8080 }

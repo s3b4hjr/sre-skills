@@ -1,0 +1,22 @@
+{{- if .Values.virtualservice.create }}
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: {{ include "go-api.name" . }}
+  labels:
+    {{- include "go-api.labels" . | nindent 4 }}
+spec:
+  hosts:
+    - {{ required "virtualservice.host é obrigatório quando create=true" .Values.virtualservice.host | quote }}
+  gateways:
+    - {{ required "virtualservice.gateway é obrigatório quando create=true" .Values.virtualservice.gateway }}
+  http:
+    - match:
+        - uri:
+            prefix: {{ .Values.virtualservice.prefix | default "/" | quote }}
+      route:
+        - destination:
+            host: {{ include "go-api.name" . }}
+            port:
+              number: {{ .Values.service.port }}
+{{- end }}

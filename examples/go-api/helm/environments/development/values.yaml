@@ -1,0 +1,26 @@
+# DEV — sobrescreve values.yaml do chart
+replicaCount: 1
+autoscaling:
+  enabled: false
+pdb:
+  enabled: false
+app:
+  envs:
+    app_env: "development"
+    docs_key: "123"
+    server_port: ":5055"
+    cache_url: "172.16.0.6:11211"
+    cache_expiration: "1h"
+    cache_timeout: "10s"
+    nats_url: "nats://nats.example.internal:14222"
+    auth_addr: "api-name"
+    auth_port: "50051"
+    auth_timeout: "5s"
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: istio-system }
+      ports:
+        - { protocol: TCP, port: 5055 }
