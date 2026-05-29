@@ -181,8 +181,11 @@ O `helm upgrade` precisa de credenciais do cluster. **Sempre via OIDC/Workload I
 | **EKS** (AWS) | `aws-actions/configure-aws-credentials@v6` (`role-to-assume` OIDC) | `aws eks update-kubeconfig --name <cluster> --region <r>` |
 | **GKE** (GCP) | `google-github-actions/auth@v2` (Workload Identity Federation) + `setup-gcloud@v2` | `gcloud container clusters get-credentials <c> --region <r>` (requer `gke-gcloud-auth-plugin`) |
 | **AKS** (Azure) | `azure/login@v2` (OIDC federated credential) | `az aks get-credentials --resource-group <rg> --name <c>` |
+| **OKE** (Oracle/OCI) | OIDC token exchange → UPST, ou OIDC nativo do OKE (sem API key estática) | `oci ce cluster create-kubeconfig --cluster-id <OCID> --region <r> --token-version 2.0.0` |
 
-Detalhes e o YAML completo dos três em [references/ci-cd-pipeline.md](references/ci-cd-pipeline.md). A trust policy / federation identity é provisionada no Terraform — cruze com a skill **terraform-sre-sec**.
+Detalhes e o YAML completo dos quatro em [references/ci-cd-pipeline.md](references/ci-cd-pipeline.md) (§3 auth por provider, §4 multi-ambiente/multi-cluster). A trust policy / federation identity é provisionada no Terraform — cruze com a skill **terraform-sre-sec**.
+
+> **SOPS no OKE:** o SOPS não suporta OCI KMS — use **age** ou HashiCorp Vault (a key fica desacoplada da identidade OIDC). Nas outras três clouds a mesma credencial OIDC do deploy já faz o decrypt (cloud KMS).
 
 ## Erros comuns e fix rápido
 

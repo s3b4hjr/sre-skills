@@ -68,7 +68,7 @@ jobs:
           kube-score score /tmp/rendered.yaml --output-format ci | tee /tmp/kube-score.txt
 
       - name: Trivy config (misconfig do manifest renderizado)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: /tmp/rendered.yaml

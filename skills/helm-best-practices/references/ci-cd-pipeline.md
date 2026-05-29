@@ -344,6 +344,42 @@ A SA precisa de `roles/container.developer` (ou mais fino) no cluster.
 ```
 A identidade precisa de `Azure Kubernetes Service Cluster User Role` + RBAC do k8s no namespace.
 
+### OKE (Oracle/OCI) — OIDC (token exchange / WIF) ou OIDC nativo do OKE
+
+Duas formas keyless (sem API key estática em secret):
+
+- **OCI Workload Identity Federation (token exchange).** Um *Identity Propagation Trust* no Identity Domain valida o JWT do GitHub e o troca por um **UPST** (User Principal Session Token, ~60 min) de um service user (impersonation). Use quando também precisar chamar APIs OCI (ex.: OCIR, `oci ce ...`).
+- **OIDC nativo do OKE.** O API server do cluster confia direto no issuer do GitHub; o token OIDC vira o bearer do `kubectl`, mapeado por RBAC do k8s. Mais simples quando só vai dar deploy.
+
+```yaml
+      # JWT OIDC do GitHub (audience = a config do seu Identity Domain / OKE)
+      - name: GitHub OIDC token
+        id: oidc
+        run: |
+          T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${{ vars.OCI_TOKEN_AUDIENCE }}" | jq -r '.value')
+          echo "::add-mask::$T"; echo "token=$T" >> "$GITHUB_OUTPUT"
+
+      # Troca JWT -> UPST (grant urn:ietf:params:oauth:grant-type:token-exchange,
+      # requested_token_type oci-upst) e configura o oci cli com security_token.
+      # Fluxo completo do token-exchange nos guias da Oracle (links abaixo).
+      - name: OCI auth (UPST) + kubeconfig do OKE
+        env:
+          OCI_CLI_AUTH: security_token
+        run: |
+          oci ce cluster create-kubeconfig \
+            --cluster-id "${{ vars.OKE_CLUSTER_OCID }}" \
+            --region "${{ vars.OCI_REGION }}" \
+            --file "$HOME/.kube/config" \
+            --token-version 2.0.0 --kube-endpoint PUBLIC_ENDPOINT
+```
+
+A identidade precisa de policy `use clusters` (ou `manage cluster-family`) no compartment do cluster + `read repos` no OCIR. O kubeconfig `--token-version 2.0.0` usa um exec credential que chama `oci ce cluster generate-token`, então a auth OCI precisa estar presente no runner (UPST acima). O cluster é endereçado por **OCID + region** — não por nome + location como nas outras clouds.
+
+> ⚠️ **SOPS no OKE é diferente.** O SOPS **não** suporta OCI KMS/Vault ([getsops/sops#981](https://github.com/getsops/sops/issues/981)). Use **age** (chave privada como `SOPS_AGE_KEY` por Environment) ou **HashiCorp Vault transit**. Logo, ao contrário das outras três clouds, aqui a key do SOPS **não** está atrelada à identidade OIDC — é uma credencial à parte. Separe a recipient age non-prod/prod por blast-radius.
+
+Fontes (OKE): [OIDC Token Exchange GitHub↔OCI (A-team)](https://www.ateam-oracle.com/github-actions-oci-a-guide-to-secure-oidc-token-exchange) · [OIDC nativo no OKE (Oracle blog)](https://blogs.oracle.com/cloud-infrastructure/announcing-oidc-in-oke) · [GitHub Actions → OKE via OIDC (Oracle Learn)](https://docs.oracle.com/en/learn/gaw-oke-odic/index.html) · [`oci ce cluster create-kubeconfig`](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/ce/cluster/create-kubeconfig.html).
+
 ### Decrypt do SOPS na mesma identidade OIDC
 
 Como a key do SOPS é cloud KMS (ver chart-skeleton.md → `.sops.yaml`), o helm-secrets decripta usando a **mesma credencial** assumida acima — sem chave estática no CI. Garanta a permissão de decrypt na identidade:
@@ -353,12 +389,134 @@ Como a key do SOPS é cloud KMS (ver chart-skeleton.md → `.sops.yaml`), o helm
 | **AWS KMS** | `kms:Decrypt` (e `kms:DescribeKey`) na key, na role OIDC. Key separada non-prod/prod. |
 | **GCP KMS** | `roles/cloudkms.cryptoKeyDecrypter` na cryptoKey, na SA do WIF. |
 | **Azure Key Vault** | permissão **Decrypt** na key, na federated identity. |
+| **OCI (Oracle)** | ❌ OCI KMS **não** é suportado pelo SOPS → use **age** (`SOPS_AGE_KEY`, por Environment) ou HashiCorp Vault transit. |
 
 Provisione a key e a permissão no Terraform (skill **terraform-sre-sec**). Se usar **age** em vez de KMS, a chave privada vira um GitHub Secret (`SOPS_AGE_KEY`) exposto via `env` no step de deploy — menos ideal que KMS, pois é credencial estática.
 
 ---
 
-## 4. Pipeline ponta-a-ponta (build → deploy)
+## 4. Multi-ambiente / multi-cluster (N ambientes → N clusters)
+
+Os blocos da seção 3 assumem **um cluster**. Quando cada ambiente vive num cluster — e quase sempre numa **conta/projeto/subscription** — diferente, **não duplique workflows**: parametrize por **GitHub Environment** e deixe um único job de deploy resolver as coordenadas em runtime.
+
+### 4.1 A regra que sustenta tudo: Environment vence Repository
+
+Com `environment: ${{ inputs.env }}` (ou um job derivado do branch/tag) no deploy, o GitHub resolve `vars.*`/`secrets.*` nesta ordem:
+
+```
+Environment var/secret (development | production | ...)   ← vence
+        ↓ (se não existir no Environment)
+Repository var/secret                                      ← fallback
+```
+
+Assim **a mesma referência** `${{ vars.EKS_CLUSTER }}` aponta para clusters diferentes conforme o `environment:` do job. Defina as coordenadas **no nível do Environment**, não do repo.
+
+> ⚠️ **Erro silencioso mais comum.** `EKS_CLUSTER`/`GKE_CLUSTER`/`AKS_CLUSTER` (e a credencial OIDC) definidos como *Repository variable*. O deploy "funciona", mas **dev e prod sobem no mesmo cluster** — ou pior, a credencial de um ambiente autentica na conta do outro. Sempre confira o escopo em **Settings → Environments → \<env\> → Variables/Secrets**.
+
+### 4.2 Coordenadas que identificam um cluster (por cloud)
+
+Cada cloud endereça um cluster por uma "trinca". Trocar de ambiente = trocar a trinca inteira, **incluindo a conta/projeto** (que muda a identidade, não só um flag):
+
+| Cloud | Trinca de endereçamento | Conta/projeto vem de |
+|---|---|---|
+| **EKS** | `region` + `cluster name` + **account** | implícito no **role ARN** (`arn:aws:iam::<ACCOUNT>:role/...`) |
+| **GKE** | `location` + `cluster name` + **project** | flag `--project` |
+| **AKS** | `resource group` + `cluster name` + **subscription** | `--subscription` / `subscription-id` |
+| **OKE** | `region` + `cluster OCID` + **tenancy/compartment** | OCID embute region+tenancy; identidade scoped por **policy** no compartment |
+
+### 4.3 Vars/secrets por Environment (`gh ... --env <env>`)
+
+Os nomes abaixo batem com os blocos de auth da seção 3. Repita o bloco para cada ambiente trocando `--env` e os valores.
+
+**EKS** (account dev ≠ account prod → role ARN diferente):
+```bash
+gh secret   set AWS_DEPLOY_ROLE_ARN --env development --body "arn:aws:iam::111111111111:role/deploy"
+gh variable set AWS_REGION          --env development --body "us-east-1"
+gh variable set EKS_CLUSTER         --env development --body "eks-dev"
+
+gh secret   set AWS_DEPLOY_ROLE_ARN --env production  --body "arn:aws:iam::222222222222:role/deploy"
+gh variable set AWS_REGION          --env production  --body "us-east-1"
+gh variable set EKS_CLUSTER         --env production  --body "eks-prod"
+```
+
+**GKE** (project dev ≠ project prod → WIF provider + SA diferentes):
+```bash
+gh variable set GCP_WIF_PROVIDER --env development --body "projects/N-dev/locations/global/workloadIdentityPools/POOL/providers/github"
+gh variable set GCP_DEPLOY_SA    --env development --body "deploy@proj-dev.iam.gserviceaccount.com"
+gh variable set GKE_CLUSTER      --env development --body "gke-dev"
+gh variable set GCP_REGION       --env development --body "us-central1"
+gh variable set GCP_PROJECT      --env development --body "proj-dev"
+# ...idem --env production com os valores de prod
+```
+
+**AKS** (subscription dev ≠ prod → app/federated credential diferente):
+```bash
+gh secret   set AZURE_CLIENT_ID       --env development --body "<app-dev-client-id>"
+gh secret   set AZURE_SUBSCRIPTION_ID --env development --body "<sub-dev>"
+gh variable set AKS_RG                --env development --body "rg-dev"
+gh variable set AKS_CLUSTER           --env development --body "aks-dev"
+# AZURE_TENANT_ID costuma ser igual nos dois → pode ficar como Repository secret
+# ...idem --env production
+```
+
+**OKE** (cluster por OCID; SOPS via **age** — OCI KMS não é suportado):
+```bash
+gh variable set OKE_CLUSTER_OCID  --env development --body "ocid1.cluster.oc1.sa-saopaulo-1.aaaa...dev"
+gh variable set OCI_REGION        --env development --body "sa-saopaulo-1"
+gh variable set OCI_TOKEN_AUDIENCE --env development --body "<audience-do-identity-domain>"
+gh secret   set SOPS_AGE_KEY      --env development --body "AGE-SECRET-KEY-1...nonprod"
+# ...idem --env production (OCID prod, region, SOPS_AGE_KEY da recipient prod)
+```
+
+### 4.4 Identidade OIDC por ambiente (blast-radius isolado)
+
+Cada ambiente tem a **sua própria** identidade, e o trust/federation só confia no `environment:` correspondente — a credencial de dev **não** consegue tocar prod:
+
+| Cloud | Uma identidade por ambiente | Trust/subject deve casar |
+|---|---|---|
+| **EKS** | IAM role por account | `sub = repo:ORG/REPO:environment:<env>` |
+| **GKE** | SA por project | attribute condition no claim `environment` do WIF |
+| **AKS** | federated credential por app registration | `subject = repo:ORG/REPO:environment:<env>` |
+| **OKE** | service user (impersonation) por trust config — ou OIDC do API server | Identity Propagation Trust: `sub = repo:ORG/REPO:environment:<env>` |
+
+E cada identidade precisa de acesso **ao seu** cluster **e** decrypt **na sua** key do SOPS:
+
+| Cloud | Acesso ao cluster | Decrypt do SOPS |
+|---|---|---|
+| **EKS** | EKS **access entry** (ou `aws-auth`) mapeando o role → grupo RBAC | `kms:Decrypt` na KMS do ambiente |
+| **GKE** | `roles/container.developer` no cluster | `roles/cloudkms.cryptoKeyDecrypter` na cryptoKey |
+| **AKS** | `AKS Cluster User` (+ RBAC k8s) ou `AKS RBAC Writer` | Key Vault **Decrypt** |
+| **OKE** | policy `use clusters`/`manage cluster-family` no compartment, ou RBAC k8s via OIDC | ⚠️ **age**/Vault — SOPS **não** suporta OCI KMS |
+
+> O `.sops.yaml` já separa as keys por `path_regex` (non-prod vs prod). Garanta que a identidade **de cada ambiente** tenha decrypt **só** na key do seu blast-radius.
+
+### 4.5 Registry cross-account / cross-project
+
+A imagem costuma viver num registry **central** (uma conta/projeto), enquanto os clusters estão em contas/projetos diferentes. A identidade de cada cluster precisa de **pull cross-account/project**, e o registry precisa **liberar** essa identidade — os dois lados:
+
+| Cloud | No lado do cluster (pull) | No lado do registry (liberar) |
+|---|---|---|
+| **EKS / ECR** | role com `ecr:GetDownloadUrlForLayer` + `ecr:BatchGetImage` | **repository policy** do ECR liberando a account do cluster |
+| **GKE / Artifact Registry** | SA com `roles/artifactregistry.reader` no projeto do registry | IAM binding cross-project no repositório |
+| **AKS / ACR** | `AcrPull` na identidade do kubelet | role assignment no ACR para essa identidade |
+| **OKE / OCIR** | policy `read repos` na identidade (ou image pull secret) | policy IAM cross-compartment/tenancy no OCIR |
+
+### 4.6 Dois jeitos de mapear ambiente → cluster
+
+1. **`environment:` + vars scoped (recomendado).** O nome do cluster **não** aparece no código; trocar de cluster = mudar a var no GitHub. Casa com o gate por Environment.
+   ```yaml
+   deploy:
+     environment: ${{ inputs.env }}   # ou derivado do branch/tag (ver seção 6)
+     steps:
+       - run: aws eks update-kubeconfig --name "${{ vars.EKS_CLUSTER }}" --region "${{ vars.AWS_REGION }}"
+   ```
+2. **Matrix com coordenadas explícitas.** Clusters hardcoded no workflow (visível no diff, menos config no GitHub). Bom quando os ambientes são poucos e estáveis. Exemplo em `examples/go-api/.github/workflows/ci-cd.yaml` (GKE, matrix dev/prod).
+
+> O **trigger** (push `develop`→dev / push `main`→prod, tag semver→prod, ou `workflow_dispatch`) é ortogonal: ele só decide **qual `environment:`** o job assume. As coordenadas vêm sempre do Environment resolvido.
+
+---
+
+## 5. Pipeline ponta-a-ponta (build → deploy)
 
 Ordem recomendada num release real:
 
@@ -384,7 +542,7 @@ A imagem é o início da cadeia. Um Dockerfile bem feito reflete no chart (roda 
 
 Exemplo completo (Dockerfile + .dockerignore + alinhamento com o chart) em `examples/go-api/` no repo de skills.
 
-## 5. Gates por ambiente (resumo)
+## 6. Gates por ambiente (resumo)
 
 | Ambiente | Trigger | Gate |
 |---|---|---|

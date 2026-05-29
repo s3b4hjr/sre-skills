@@ -10,6 +10,7 @@ creation_rules:
     # GCP KMS:  gcp_kms: projects/PROJ/locations/global/keyRings/sops/cryptoKeys/nonprod
     # Azure KV: azure_keyvault: https://VAULT.vault.azure.net/keys/sops/VERSION
     # age (sem cloud): age: age1exampleRECIPIENTpublickey...
+    # OCI/Oracle: SOPS NÃO suporta OCI KMS (getsops/sops#981) -> use age (acima) ou HashiCorp Vault.
 
   # ---- prod (key separada por blast-radius) ----
   - path_regex: environments/prod/secrets\.yaml$

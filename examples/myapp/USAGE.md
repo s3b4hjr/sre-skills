@@ -132,6 +132,7 @@ kubectl rollout status deploy/myapp -n myapp
 | **AWS/EKS** | OIDC provider + IAM role com trust `sub=repo:ORG/REPO:environment:<env>`; permissões: acesso ao EKS (access entry) + `kms:Decrypt` na key do SOPS. |
 | **GCP/GKE** | Workload Identity Federation provider + SA com `container.developer` + `cloudkms.cryptoKeyDecrypter`. |
 | **Azure/AKS** | App registration com federated credential + `AKS Cluster User` + Key Vault `Decrypt`. |
+| **Oracle/OKE** | Identity Domain com Identity Propagation Trust (GitHub OIDC → UPST) **ou** OIDC nativo do OKE; policy `use clusters` + OCIR `read repos`. **SOPS via age/Vault** — OCI KMS não é suportado. |
 
 Tudo provisionável no Terraform (skill **terraform-sre-sec**). A trust policy OIDC do `sub` precisa refletir o `environment:` (ver skill **github-actions-best-practices**).
 
@@ -142,6 +143,8 @@ gh secret set AWS_DEPLOY_ROLE_ARN --body "arn:aws:iam::...:role/myapp-deploy"
 gh variable set AWS_REGION --body "us-east-1"
 gh variable set EKS_CLUSTER --body "meu-cluster"
 ```
+
+> Acima é o caso **single-cluster** (variáveis de repositório). Para **múltiplos ambientes em clusters/contas diferentes** (dev e prod separados), defina essas vars/secrets **por Environment** (`gh variable set ... --env production`) — o escopo de Environment vence o de repositório, então a mesma referência `${{ vars.EKS_CLUSTER }}` resolve para o cluster certo. O passo a passo para os quatro providers (EKS/GKE/AKS/OKE), incluindo identidade OIDC e registry cross-account, está em [references/ci-cd-pipeline.md §4](../../skills/helm-best-practices/references/ci-cd-pipeline.md).
 
 ### 5.3 Environments + gates (Settings → Environments)
 
